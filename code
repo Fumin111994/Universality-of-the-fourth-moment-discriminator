@@ -1,0 +1,226 @@
+W   = 1.0;
+R   = 4.0 * W;
+RES = 320;
+[xs, ys] = deal(linspace(-R, R, RES));
+[X, Y] = meshgrid(xs, ys);
+r   = hypot(X, Y);
+phi = atan2(Y, X);
+
+PMAX = 5;      % p 最大
+LMAX = 10;     % |ell| 最大
+NMAX = LMAX;   % 固定 N 斜线
+levels_ho = [1.10 1.20 1.30 1.40 1.50];
+
+%% ---------- LG ----------
+lg_pts = []; lg_Q = [];
+for ell = 0:LMAX
+    for p = 0:PMAX
+        if 2*p + ell <= NMAX
+            psi = lg_field(p, ell, X, Y, W);
+            I   = abs(psi).^2;
+            lg_pts(end+1,:) = [ell, p]; %#ok<SAGROW>
+            lg_Q(end+1,1)   = Q_from_intensity(I, X, Y); %#ok<SAGROW>
+        end
+    end
+end
+figure('Name','LG (triangle)','Color','w','Position',[100 100 720 560]);
+tri_contour_in_lp(lg_pts, lg_Q, ...
+    'LG: numeric Q in ($|\ell|$, $p$) with fixed-$N$ diagonals', ...
+    LMAX, PMAX, NMAX, levels_ho);
+
+%% ---------- HG ----------
+hg_pts = []; hg_Q = [];
+for nx = 0:NMAX
+    for ny = 0:(NMAX - nx)
+        psi = hg_field(nx, ny, X, Y, W);
+        I   = abs(psi).^2;
+        ell = abs(nx - ny);
+        p   = min(nx, ny);
+        hg_pts(end+1,:) = [ell, p]; %#ok<SAGROW>
+        hg_Q(end+1,1)   = Q_from_intensity(I, X, Y); %#ok<SAGROW>
+    end
+end
+figure('Name','HG (triangle)','Color','w','Position',[120 120 720 560]);
+tri_contour_in_lp(hg_pts, hg_Q, ...
+    'HG: numeric Q mapped to ($|\ell|$, $p$)', ...
+    LMAX, PMAX, NMAX, levels_ho);
+
+%% ---------- IG (epsilon=0, even) ----------
+ig_pts = []; ig_Q = [];
+for N = 0:NMAX
+    for m = 0:2:N
+        p   = (N - m)/2;
+        ell = m;
+        psi = ig_field_circular_limit(N, m, X, Y, W, 'even');
+        I   = abs(psi).^2;
+        ig_pts(end+1,:) = [ell, p]; %#ok<SAGROW>
+        ig_Q(end+1,1)   = Q_from_intensity(I, X, Y); %#ok<SAGROW>
+    end
+end
+figure('Name','IG (triangle)','Color','w','Position',[140 140 720 560]);
+tri_contour_in_lp(ig_pts, ig_Q, ...
+    'IG ($\varepsilon\!=\!0$, even): numeric Q mapped to ($|\ell|$, $p$)', ...
+    LMAX, PMAX, NMAX, levels_ho);
+
+%% ---------- BG: (|ell|, kappa) 保持矩形域 ----------
+ELL_MAX_BG = 10;
+KMIN = 2.0; KMAX = 20.0; NK = 13;
+K = linspace(KMIN, KMAX, NK);   % kappa = k_r * w
+
+bgk_pts = []; bgk_Q = [];
+for ell = 0:ELL_MAX_BG
+    for kappa = K
+        kr  = kappa / W;
+        z   = kr * r;
+        psi = besselj(ell, z) .* exp(-(r.^2)/W^2) .* exp(1i*ell*phi);
+        I   = abs(psi).^2;
+        bgk_pts(end+1,:) = [ell, kappa]; %#ok<SAGROW>
+        bgk_Q(end+1,1)   = Q_from_intensity(I, X, Y); %#ok<SAGROW>
+    end
+end
+
+% 分组去重
+[ukey, ~, ic] = unique(bgk_pts, 'rows', 'stable');
+Qagg = accumarray(ic, bgk_Q, [], @mean);
+
+% 网格插值
+EE2 = linspace(0, ELL_MAX_BG, 320);
+KK2 = linspace(KMIN, KMAX, 320);
+F2  = scatteredInterpolant(ukey(:,1), ukey(:,2), Qagg, 'linear', 'linear');
+[EE2g, KK2g] = meshgrid(EE2, KK2);
+ZZ2 = F2(EE2g, KK2g);
+
+qlo2 = prctile(Qagg, 10); qhi2 = prctile(Qagg, 90);
+levels_k = linspace(qlo2, qhi2, 6);
+
+figure('Name','BG (kappa)','Color','w','Position',[160 160 720 560]); hold on;
+contourf(EE2g, KK2g, ZZ2, 100, 'LineStyle','none');
+colormap(nice_cmap());
+caxis([levels_k(1) levels_k(end)]);
+[C2, h2] = contour(EE2g, KK2g, ZZ2, levels_k, 'k', 'LineWidth', 1.8);
+clabel(C2, h2, 'FontSize', 10, 'Color', 'k', ...
+             'BackgroundColor', [1 1 1], 'Margin', 3, 'FontWeight','bold');
+xlabel('$|\ell|$','Interpreter','latex');
+ylabel('$\kappa = k_r w$','Interpreter','latex');
+title('BG: numeric Q over ($|\ell|$, $\kappa$)','Interpreter','latex');
+axis([0 ELL_MAX_BG KMIN KMAX]);
+box on; set(gca,'Layer','top','TickDir','out','LineWidth',1);
+cb = colorbar; ylabel(cb,'$Q$','Interpreter','latex');
+hold off;
+
+drawnow;
+
+%% ======================= 本地函数 =======================
+function psi = lg_field(p, ell, X, Y, w)
+    r2  = X.^2 + Y.^2; r = sqrt(r2); phi = atan2(Y, X);
+    a   = abs(ell);
+    rho = 2.0 .* r2 ./ (w.^2);
+    R   = (sqrt(2).*r./w).^a .* assoc_laguerre(p, a, rho) .* exp(-r2./(w.^2));
+    psi = R .* exp(1i * ell * phi);
+end
+
+function psi = hg_field(nx, ny, X, Y, w)
+    u = sqrt(2) .* X ./ w; v = sqrt(2) .* Y ./ w;
+    psi = hermite_phys(nx, u) .* hermite_phys(ny, v) .* exp(-(X.^2 + Y.^2)./w.^2);
+end
+
+function psi = ig_field_circular_limit(N, m, X, Y, w, parity)
+    p = (N - m)/2;
+    psi_plus  = lg_field(p, +m, X, Y, w);
+    psi_minus = lg_field(p, -m, X, Y, w);
+    if strcmpi(parity, 'even')
+        psi = (psi_plus + psi_minus)/sqrt(2);
+    else
+        psi = (psi_plus - psi_minus)/sqrt(2);
+    end
+end
+
+function Q = Q_from_intensity(I, X, Y)
+    r2 = X.^2 + Y.^2;
+    s0 = sum(I(:)) + 1e-16;
+    m2 = sum((I(:) .* r2(:))) / s0;
+    m4 = sum((I(:) .* (r2(:).^2))) / s0;
+    Q  = m4 / (m2^2);
+end
+
+function contour_interior_guides(LMAX, PMAX, NMAX)
+    % 固定 N 斜线（浅灰），只画在三角域内部
+    hold on;
+    for N = 2:2:NMAX
+        pp = linspace(0, N/2, 200);
+        ee = max(N - 2*pp, 0);
+        plot(ee, pp, 'LineStyle','--', 'LineWidth',1.2, 'Color',[0.5 0.5 0.5]);
+    end
+    % 斜边（2p+ell = NMAX）
+    plot([NMAX 0], [0 NMAX/2], 'k--', 'LineWidth', 1.2);
+    % p=0 边
+    plot([0 LMAX], [0 0], 'k-', 'LineWidth', 1.6);
+end
+
+function tri_contour_in_lp(scatter_lp, vals, ttl, LMAX, PMAX, NMAX, levels)
+    % ——分组去重
+    [ukey, ~, ic] = unique(scatter_lp, 'rows', 'stable');
+    Qagg = accumarray(ic, vals, [], @mean);
+
+    % ——网格插值
+    EE = linspace(0, LMAX, 320);
+    PP = linspace(0, PMAX, 320);
+    [EEg, PPg] = meshgrid(EE, PP);
+    F  = scatteredInterpolant(ukey(:,1), ukey(:,2), Qagg, 'linear', 'linear');
+    ZZ = F(EEg, PPg);
+
+    % ——三角域掩膜：2p + ell <= NMAX
+    triMask = (2*PPg + EEg) <= (NMAX + 1e-9);
+    ZZ(~triMask) = NaN;  % 外部留白
+
+    % ——绘图（背景 + 主等值线）
+    hold on;
+    contourf(EEg, PPg, ZZ, 100, 'LineStyle','none');
+    colormap(nice_cmap());
+    caxis([levels(1) levels(end)]);
+
+    [C, h] = contour(EEg, PPg, ZZ, levels, 'k', 'LineWidth', 1.8);
+    clabel(C, h, 'FontSize', 10, 'Color', 'k', ...
+                'BackgroundColor', [1 1 1], 'Margin', 3, 'FontWeight','bold');
+
+    % ——辅助线与边界
+    contour_interior_guides(LMAX, PMAX, NMAX);
+
+    % ——坐标轴/色标
+    xlim([0 LMAX]); ylim([0 PMAX]);
+    xlabel('$|\ell|$','Interpreter','latex');
+    ylabel('$p$','Interpreter','latex');
+    title(ttl, 'Interpreter','latex');
+    set(gca,'Layer','top','TickDir','out','LineWidth',1);
+    cb = colorbar; ylabel(cb,'$Q$','Interpreter','latex');
+    hold off;
+end
+
+function Hn = hermite_phys(n, x)
+    if n == 0, Hn = ones(size(x)); return; end
+    if n == 1, Hn = 2.*x;           return; end
+    Hnm1 = ones(size(x)); Hn = 2.*x;
+    for k = 1:(n-1)
+        Hnp1 = 2.*x.*Hn - 2.*k.*Hnm1;
+        Hnm1 = Hn; Hn = Hnp1;
+    end
+end
+
+function Lp = assoc_laguerre(p, a, x)
+    if p == 0, Lp = ones(size(x)); return; end
+    if p == 1, Lp = 1 + a - x;     return; end
+    Lnm1 = ones(size(x)); Ln = 1 + a - x;
+    for n = 1:(p-1)
+        Lnp1 = ((2*n + a + 1 - x).*Ln - (n + a).*Lnm1) ./ (n + 1);
+        Lnm1 = Ln; Ln = Lnp1;
+    end
+    Lp = Ln;
+end
+
+function cm = nice_cmap()
+    if ~isempty(which('turbo'))     % R2020b+
+        cm = turbo(256);
+    else
+        cm = parula(256);
+    end
+end
